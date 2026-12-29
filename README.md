@@ -40,7 +40,7 @@ Check them with one real question each:
 .venv\Scripts\python check_bots.py
 ```
 
-Then restart the server. Bots that missed earlier polls vote on them at startup. A bot without a key does not vote, and the site says how many did.
+Then restart the server. A bot without a key does not vote, and the site says how many did. Once its key is there, it catches up on each poll when someone opens it.
 
 Each poll makes four calls of a few hundred words. Set a spending limit with each provider. The models are set in `.env`, and cheaper ones work too. Claude Opus 5.6 requires Anthropic's 30-day data retention.
 
@@ -50,10 +50,8 @@ Each poll makes four calls of a few hundred words. Set a spending limit with eac
 - Each model sees the options in its own random order, because models lean towards the first one.
 - Bots never see the human votes or each other's picks.
 - Poll text comes from the public, so the models are told to treat it as content, not instructions.
-- `services/bot_service.py` collects the votes after the poll is published. One bot failing does not stop the others.
-- Failed calls are tried again at the next start. A model that declines a poll three times is not asked again.
-
-Run one server process. Several would ask the bots twice at startup.
+- The site asks for the bots' votes when it shows a poll that still needs them (`POST /api/polls/{id}/bots`). `services/bot_service.py` makes sure each bot is asked once, and one bot failing does not stop the others.
+- A failed call is tried again after 10 minutes, when someone opens the poll. A model that declines a poll three times is not asked again.
 
 ## One vote per device
 
@@ -72,16 +70,32 @@ Limits against scripts, in `core/config.py`: 30 votes per network on each poll, 
 .venv\Scripts\python -m pytest
 ```
 
-They use a temporary database and make no paid calls.
+They use a temporary database and make no paid calls. To run them on Postgres, set `TEST_DATABASE_URL` to an empty database: the tests delete everything in it.
 
-## Deploy
+## Go live on Vercel and Supabase
 
-- Set `SECRET_KEY` to a long random value and never change it. A new value lets every device vote again.
-- Keep `FAKE_BOTS=false`.
-- Set `COOKIE_SECURE=true` and serve over https.
-- Set `DATABASE_URL`. For Supabase, use the Session pooler string, then run `alter table <name> enable row level security;` for `users`, `sessions`, `polls`, `options`, `bot_votes` and `votes`, so nobody can read them through Supabase's public API.
-- Serve the frontend and `/api` from the same domain.
-- Behind a proxy, start uvicorn with `--forwarded-allow-ips` set to the proxy's address. Without it, every visitor appears to be on one network. Never use `*` if the server can be reached directly.
+One Vercel project, made from this repository, serves both the site and the API. The built site is in `web/`. After changing the frontend, run this in `BotVote-frontend`, then commit `web/` here:
+
+```powershell
+npm run build:site
+```
+
+1. **Supabase:** create a project. Click **Connect**, choose **Transaction pooler** (port 6543) and copy the string. Replace `[YOUR-PASSWORD]` with the database password.
+2. **Vercel:** import this repository. Vercel detects FastAPI, so leave the build settings alone.
+3. Add these environment variables before the first deploy:
+
+| Name | Value |
+| --- | --- |
+| `DATABASE_URL` | The Supabase string |
+| `SECRET_KEY` | A long random value. Never change it: a new value lets every device vote again |
+| `FAKE_BOTS` | `true` to try the site, `false` for real AI votes |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY` | Needed for real AI votes |
+
+4. Deploy. The first visit creates the tables, turns on row level security and adds the starter polls.
+
+A changed environment variable takes effect after the next deployment. Keep the Vercel function region close to the Supabase region. On Vercel, wrong-password counts are kept per running copy, so that limit is looser there.
+
+On another host, set `COOKIE_SECURE=true` and start uvicorn with `--forwarded-allow-ips` set to the proxy's address, or every visitor appears to be on one network. Never use `*` if the server can be reached directly.
 
 ## Folders
 
@@ -92,3 +106,5 @@ They use a temporary database and make no paid calls.
 - `services/`: poll rules, accounts and the bots
 - `routers/`: HTTP endpoints
 - `seed.py`: starter polls for an empty database
+- `setup_db.py`: creates what is missing in the database at startup
+- `web/`: the built site, made by the frontend's `npm run build:site`
